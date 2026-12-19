@@ -23,6 +23,7 @@ Copies a whole Windows drive (`D:\`) into one Google Drive folder (`Backups/D-dr
   - Hugging Face download caches (`hf_cache`, `hf-cache`, `huggingface` and `hf-xet-cache` folders at any depth). Only the downloads are skipped (`hub`, `xet`, `datasets`, `models--*`, `blobs`); small files next to them and `trackio` logs are kept.
   - package and compiler caches at any depth: `uv-cache*`/`uv_cache*`, `torch-cache`, `triton-cache`, `unsloth-cache*`, and the pip, npm and conda download caches in the Linux home backups
   - `.venv`, `venv`, `node_modules`, `__pycache__` and lint/test caches
+  - in `upload-d.ps1`, not this file: any folder holding `pyvenv.cfg` (a Python virtual environment under any name, [PEP 405](https://peps.python.org/pep-0405/)) or `CACHEDIR.TAG` (a regenerable cache, [Cache Directory Tagging spec](https://bford.info/cachedir/)), via [`--exclude-if-present`](https://rclone.org/filtering/#exclude-if-present)
   - one unreadable entry in an old Linux backup (`share` next to `Share`, which Linux allows and Windows doesn't; both are the same 42-byte file, and `Share` is still uploaded)
   - symlinks (rclone logs a `NOTICE` for each). WSL-created symlinks can't be read from Windows, and with `--links` they would fail every round.
 - [`start-upload.cmd`](start-upload.cmd): double-click launcher that runs `upload-d.ps1` in its own window.
@@ -88,7 +89,7 @@ Start it through Explorer or a double-click, not from an editor's or app's built
 ## Verify when it's done
 
 ```powershell
-rclone check "D:\" "drive:Backups/D-drive-2026-12-19" --exclude-from excludes.txt --one-way
+rclone check "D:\" "drive:Backups/D-drive-2026-12-19" --exclude-from excludes.txt --exclude-if-present pyvenv.cfg --exclude-if-present CACHEDIR.TAG --one-way
 ```
 
 [`rclone check`](https://rclone.org/commands/rclone_check/) compares the MD5 hash of every local file with the hash Drive stores, and lists anything missing or different. It reads the whole drive once, so expect it to take hours.
@@ -97,6 +98,6 @@ rclone check "D:\" "drive:Backups/D-drive-2026-12-19" --exclude-from excludes.tx
 
 - [x] Switch the `drive` remote to your own client ID (above).
 - [x] Test-copy a small folder and `rclone check` it.
-- [ ] Measure the file count and size after exclusions: `rclone size "D:\" --exclude-from excludes.txt`.
+- [ ] Measure the file count and size after exclusions: `rclone size "D:\" --exclude-from excludes.txt --exclude-if-present pyvenv.cfg --exclude-if-present CACHEDIR.TAG`.
 - [ ] Run `start-upload.cmd` until the loop exits 0.
 - [ ] Run the `rclone check` above and fix any differences.

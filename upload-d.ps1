@@ -66,6 +66,12 @@ New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $rcloneArgs = @(
     'copy', $Source, $Destination,
     '--exclude-from', $excludes,        # skip system folders, caches, envs (see excludes.txt)
+    # Skip any folder that marks itself as a Python virtual environment or as a cache, whatever its
+    # name (e.g. "myenv"): every venv has pyvenv.cfg at its root (PEP 405, https://peps.python.org/pep-0405/),
+    # and CACHEDIR.TAG marks regenerable caches (https://bford.info/cachedir/; uv, pytest, ruff, mypy and
+    # cargo write it; restic/borg/tar --exclude-caches honour it). https://rclone.org/filtering/#exclude-if-present
+    '--exclude-if-present', 'pyvenv.cfg',
+    '--exclude-if-present', 'CACHEDIR.TAG',
     # No --links: symlinks are skipped with a NOTICE ("Can't follow symlink without -L").
     # With --links, WSL-created symlinks (reparse tag 0xA000001D), which Windows can't read,
     # fail with ERROR "Failed to read link size" and would end every round with an error.
