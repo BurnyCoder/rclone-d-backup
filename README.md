@@ -22,6 +22,7 @@ Copies a whole Windows drive (`D:\`) into one Google Drive folder (`Backups/D-dr
   - `SteamLibrary`
   - uv and Hugging Face download caches in `D:\AI`; `hf_cache\trackio` is kept
   - `.venv`, `venv`, `node_modules`, `__pycache__` and lint/test caches
+- [`start-upload.cmd`](start-upload.cmd): double-click launcher that runs `upload-d.ps1` in its own window.
 - [`privacy.md`](privacy.md): privacy policy for the personal OAuth client, served at <https://burnycoder.github.io/rclone-d-backup/privacy.html>. Google requires it before **Publish app** can be clicked.
 - `logs/`: not committed. Holds `loop.log` (one line per loop event) and `round-NN-<time>.log` (rclone's own log, every copied file and every error).
 
@@ -73,9 +74,13 @@ powershell -ExecutionPolicy Bypass -File .\upload-d.ps1 -WhatIf
 rclone copy "D:\Untitled Folder" "drive:Backups/rclone-test" --progress
 rclone check "D:\Untitled Folder" "drive:Backups/rclone-test" --one-way
 
-# Full run (leave the window open; re-run the same line after a reboot)
-powershell -ExecutionPolicy Bypass -File .\upload-d.ps1
+# Full run: double-click start-upload.cmd, or start it from a terminal via Explorer:
+explorer.exe C:\Users\Happy\rclone-d-backup\start-upload.cmd
 ```
+
+`start-upload.cmd` opens its own window titled *D:\ to Google Drive upload*. Leave that window open. After a reboot, or if the window was closed, double-click the file again and it resumes. Only one copy of the loop runs at a time: a second one exits with code 2.
+
+Start it through Explorer or a double-click, not from an editor's or app's built-in terminal. Those terminals kill every process started from them, including new windows, when the tab or app closes. That is how the first run of this upload died.
 
 ## Verify when it's done
 

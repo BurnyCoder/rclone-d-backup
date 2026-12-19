@@ -80,6 +80,17 @@ if ($WhatIf) {
     exit 0
 }
 
+# Single-instance guard: two loops would upload the same files at once, wasting the daily
+# quota, and Drive allows duplicate names, so concurrent copies can leave duplicate files.
+# A named mutex is released automatically when this process exits, even if it is killed.
+# https://learn.microsoft.com/dotnet/api/system.threading.mutex
+$mutex = New-Object System.Threading.Mutex($false, 'Local\rclone-d-backup-upload')
+try { $owned = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $owned = $true }
+if (-not $owned) {
+    Write-Host 'Another upload-d.ps1 is already running (check your other windows). Not starting a second one.'
+    exit 2
+}
+
 $errorRounds = 0
 for ($round = 1; $round -le $MaxRounds; $round++) {
     $log = Join-Path $logDir ('round-{0:D2}-{1}.log' -f $round, (Get-Date -Format 'yyyyMMdd-HHmmss'))
