@@ -20,8 +20,9 @@ Copies a whole Windows drive (`D:\`) into one Google Drive folder (`Backups/D-dr
 - [`excludes.txt`](excludes.txt): [rclone filter patterns](https://rclone.org/filtering/). A leading `/` anchors a pattern at the drive root; without one, it matches a folder of that name at any depth. Excluded:
   - system and recycle folders, at any depth (a folder used as a volume mount point has its own unreadable `System Volume Information`)
   - `SteamLibrary`
-  - uv and Hugging Face download caches in `D:\AI`; `hf_cache\trackio` is kept
+  - uv cache and Hugging Face download caches (`hf_cache`/`huggingface` folders at any depth). Only the downloads are skipped (`hub`, `xet`, `datasets`, `models--*`, `blobs`); small files next to them and `trackio` logs are kept.
   - `.venv`, `venv`, `node_modules`, `__pycache__` and lint/test caches
+  - symlinks (rclone logs a `NOTICE` for each). WSL-created symlinks can't be read from Windows, and with `--links` they would fail every round.
 - [`start-upload.cmd`](start-upload.cmd): double-click launcher that runs `upload-d.ps1` in its own window.
 - [`privacy.md`](privacy.md): privacy policy for the personal OAuth client, served at <https://burnycoder.github.io/rclone-d-backup/privacy.html>. Google requires it before **Publish app** can be clicked.
 - `logs/`: not committed. Holds `loop.log` (one line per loop event) and `round-NN-<time>.log` (rclone's own log, every copied file and every error).
@@ -85,7 +86,7 @@ Start it through Explorer or a double-click, not from an editor's or app's built
 ## Verify when it's done
 
 ```powershell
-rclone check "D:\" "drive:Backups/D-drive-2026-12-19" --exclude-from excludes.txt --links --one-way
+rclone check "D:\" "drive:Backups/D-drive-2026-12-19" --exclude-from excludes.txt --one-way
 ```
 
 [`rclone check`](https://rclone.org/commands/rclone_check/) compares the MD5 hash of every local file with the hash Drive stores, and lists anything missing or different. It reads the whole drive once, so expect it to take hours.

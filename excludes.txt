@@ -18,10 +18,23 @@ found.000/**
 # Re-downloadable package and model caches in D:\AI
 /AI/uv-cache/**
 /AI/hfc/**
-/AI/hf_cache/hub/**
-/AI/hf_cache/datasets/**
-/AI/hf_cache/xet/**
-# D:\AI\hf_cache\trackio\ is kept on purpose: local Trackio experiment logs
+
+# Hugging Face download caches, at any depth: D:\AI\hf_cache plus per-project caches such as
+# D:\AI\ep-grpo\hf_cache and D:\AI\shared\huggingface. They are named either hf_cache or
+# huggingface, used as HF_HOME (hub/, xet/, datasets/) or as HF_HUB_CACHE (models--*, datasets--*,
+# blobs/, .locks/ directly inside). Some hold WSL symlinks that Windows cannot read.
+# Only the downloads are skipped; small files next to them (config, token, trackio/ experiment
+# logs) are kept. Layout: https://huggingface.co/docs/huggingface_hub/guides/manage-cache
+hf_cache/hub/**
+hf_cache/xet/**
+hf_cache/datasets/**
+hf_cache/blobs/**
+hf_cache/.locks/**
+hf_cache/models--*/**
+hf_cache/datasets--*/**
+huggingface/hub/**
+huggingface/xet/**
+huggingface/datasets/**
 
 # Python / JS environments and tool caches, at any depth (rebuildable)
 .venv/**

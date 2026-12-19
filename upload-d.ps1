@@ -66,7 +66,9 @@ New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $rcloneArgs = @(
     'copy', $Source, $Destination,
     '--exclude-from', $excludes,        # skip system folders, caches, envs (see excludes.txt)
-    '--links',                          # store symlinks/junctions as .rclonelink files instead of skipping them
+    # No --links: symlinks are skipped with a NOTICE ("Can't follow symlink without -L").
+    # With --links, WSL-created symlinks (reparse tag 0xA000001D), which Windows can't read,
+    # fail with ERROR "Failed to read link size" and would end every round with an error.
     '--drive-stop-on-upload-limit',     # make the daily-quota error fatal so this loop can wait it out
     '--drive-chunk-size', '64M',        # bigger upload chunks than the 8 MiB default; RAM ~ transfers x 64 MB
     '--transfers', '4',                 # parallel file uploads (rclone default)
