@@ -22,6 +22,7 @@ Copies a whole Windows drive (`D:\`) into one Google Drive folder (`Backups/D-dr
   - `SteamLibrary`
   - uv and Hugging Face download caches in `D:\AI`; `hf_cache\trackio` is kept
   - `.venv`, `venv`, `node_modules`, `__pycache__` and lint/test caches
+- [`privacy.md`](privacy.md): privacy policy for the personal OAuth client, served at <https://burnycoder.github.io/rclone-d-backup/privacy.html>. Google requires it before **Publish app** can be clicked.
 - `logs/`: not committed. Holds `loop.log` (one line per loop event) and `round-NN-<time>.log` (rclone's own log, every copied file and every error).
 
 ## Setup
