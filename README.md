@@ -98,6 +98,7 @@ rclone check "D:\" "drive:Backups/D-drive-2026-12-19" --exclude-from excludes.tx
 
 - [x] Switch the `drive` remote to your own client ID (above).
 - [x] Test-copy a small folder and `rclone check` it.
-- [ ] Measure the file count and size after exclusions: `rclone size "D:\" --exclude-from excludes.txt --exclude-if-present pyvenv.cfg --exclude-if-present CACHEDIR.TAG`.
+- [x] Measure the file count and size after exclusions. 2026-12-19: at least 228,780 files and 1,062 GiB (about 4 days at the observed ~3 MiB/s). A lower bound: the listing stopped early when the USB drive dropped out. `rclone size` prints no total if any folder fails, so list with `rclone lsf -R --files-only --format sp` and add up the sizes.
+- [ ] Check the health of the USB drive behind `D:\` (SMART data, e.g. with CrystalDiskInfo). Windows' System log shows disk controller errors (event 11) on it since November and paging errors (event 51) since 2026-12-11, growing in number. Don't run `chkdsk /r` on it before the backup is done.
 - [ ] Run `start-upload.cmd` until the loop exits 0.
 - [ ] Run the `rclone check` above and fix any differences.
