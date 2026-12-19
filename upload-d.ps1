@@ -11,9 +11,10 @@
   How each round ends:
     exit code 0                      -> everything is on Drive; stop.
     log has "Received upload limit"  -> Google's daily upload quota was hit; wait, run again.
-    any other non-zero exit code     -> ordinary errors (e.g. a file locked by another program);
-                                        wait and retry; stop after a few such rounds in a row
-                                        and print the last ERROR lines.
+    any other non-zero exit code     -> ordinary errors (e.g. a file locked by another program, or
+                                        the USB drive dropping out for a moment); wait and retry.
+                                        Stop only after a few such rounds in a row that copied
+                                        nothing, and print the last ERROR lines.
 
   Sources:
     rclone copy ..................... https://rclone.org/commands/rclone_copy/
@@ -40,7 +41,8 @@ param(
     [int]$LimitWaitHours = 6,
     # Pause after a round that ended with ordinary errors (locked or changing files).
     [int]$ErrorWaitMinutes = 30,
-    # Stop after this many ordinary-error rounds in a row and show the errors.
+    # Stop after this many ordinary-error rounds in a row that copied nothing, and show the errors.
+    # A round that copied at least one file resets the count, so brief drive dropouts can't stop it.
     [int]$MaxErrorRounds = 3,
     # Print the rclone command each round would run, then exit without copying.
     [switch]$WhatIf
@@ -78,7 +80,8 @@ $rcloneArgs = @(
     '--drive-stop-on-upload-limit',     # make the daily-quota error fatal so this loop can wait it out
     '--drive-chunk-size', '64M',        # bigger upload chunks than the 8 MiB default; RAM ~ transfers x 64 MB
     '--transfers', '4',                 # parallel file uploads (rclone default)
-    '--checkers', '8',                  # parallel size/modtime comparisons (rclone default)
+    '--checkers', '4',                  # parallel size/modtime checks (default 8); fewer = less random I/O on the
+                                        # USB disk, which has logged controller/paging errors (System log, disk 11/51)
     '--progress', '--stats-one-line-date', # live one-line progress in the terminal
     '--log-level', 'INFO'               # log every copied file, plus all errors, to the round's log file
 )
@@ -121,8 +124,12 @@ for ($round = 1; $round -le $MaxRounds; $round++) {
         continue
     }
 
+    # Count files this round uploaded (rclone logs "<path>: Copied (new)" or "Copied (replaced existing)" at INFO).
+    $copied = 0
+    if (Test-Path $log) { $copied = @(Select-String -Path $log -Pattern ': Copied (' -SimpleMatch).Count }
+    if ($copied -gt 0) { $errorRounds = 0 }   # progress was made, so the errors were not blocking
     $errorRounds++
-    Write-LoopLog ('Round {0} ended with errors (exit {1}); {2} of {3} error rounds in a row.' -f $round, $code, $errorRounds, $MaxErrorRounds)
+    Write-LoopLog ('Round {0} ended with errors (exit {1}) after copying {2} files; {3} of {4} error rounds in a row.' -f $round, $code, $copied, $errorRounds, $MaxErrorRounds)
     if ($errorRounds -ge $MaxErrorRounds) {
         Write-LoopLog 'Stopping. Last ERROR lines from this round:'
         if (Test-Path $log) {
