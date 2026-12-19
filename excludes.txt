@@ -15,9 +15,13 @@ found.000/**
 # Installed Steam games (Steam can re-download them)
 /SteamLibrary/**
 
-# Re-downloadable package and model caches in D:\AI
-/AI/uv-cache/**
+# Re-downloadable Hugging Face hub cache in D:\AI
 /AI/hfc/**
+
+# One unreadable entry from an old Linux backup: "share" and "Share" sit in the same folder
+# (allowed on Linux, not on Windows), so Windows lists "share" as a folder it then cannot open.
+# Both are the same 42-byte file (identical md5), and "Share" is still uploaded.
+/Backup/NTB Linux old/Desktop/desktop/share/**
 
 # Hugging Face download caches, at any depth: D:\AI\hf_cache plus per-project caches such as
 # D:\AI\ep-grpo\hf_cache and D:\AI\shared\huggingface. They are named either hf_cache or
@@ -35,6 +39,10 @@ hf_cache/datasets--*/**
 huggingface/hub/**
 huggingface/xet/**
 huggingface/datasets/**
+hf-cache/hub/**
+hf-cache/xet/**
+hf-cache/datasets/**
+hf-xet-cache/**
 
 # Python / JS environments and tool caches, at any depth (rebuildable)
 .venv/**
@@ -44,3 +52,19 @@ __pycache__/**
 .pytest_cache/**
 .ruff_cache/**
 .mypy_cache/**
+
+# Per-project package and compiler caches, at any depth. Each is re-filled automatically:
+#   uv-cache, uv_cache, uv-cache-linux: uv package cache (UV_CACHE_DIR), https://docs.astral.sh/uv/concepts/cache/
+#   torch-cache: PyTorch hub downloads (TORCH_HOME), https://docs.pytorch.org/docs/stable/hub.html
+#   triton-cache: compiled Triton GPU kernels (TRITON_CACHE_DIR)
+#   unsloth-cache*: Unsloth's generated patch files (the "*" also matches a WSL-made copy whose name ends in a CR)
+#   .cache/pip, .npm/_cacache, conda pkgs/: pip, npm and conda download caches in the Linux home backups
+uv-cache*/**
+uv_cache*/**
+torch-cache/**
+triton-cache/**
+unsloth-cache*/**
+.cache/pip/**
+.npm/_cacache/**
+miniconda3/pkgs/**
+anaconda3/pkgs/**
