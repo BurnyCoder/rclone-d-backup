@@ -18,7 +18,7 @@ Copies a whole Windows drive (`D:\`) into one Google Drive folder (`Backups/D-dr
 
 - [`upload-d.ps1`](upload-d.ps1): the retry loop. Parameters: `-Source`, `-Destination`, `-MaxRounds` (15), `-LimitWaitHours` (6), `-ErrorWaitMinutes` (30), `-MaxErrorRounds` (3), and `-WhatIf`, which prints the rclone command and exits.
 - [`excludes.txt`](excludes.txt): [rclone filter patterns](https://rclone.org/filtering/). A leading `/` anchors a pattern at the drive root; without one, it matches a folder of that name at any depth. Excluded:
-  - system and recycle folders
+  - system and recycle folders, at any depth (a folder used as a volume mount point has its own unreadable `System Volume Information`)
   - `SteamLibrary`
   - uv and Hugging Face download caches in `D:\AI`; `hf_cache\trackio` is kept
   - `.venv`, `venv`, `node_modules`, `__pycache__` and lint/test caches

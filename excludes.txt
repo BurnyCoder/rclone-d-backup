@@ -4,11 +4,13 @@
 #   No leading "/" matches a folder with that name at any depth.
 #   "dir/**" also stops rclone from scanning inside that folder at all.
 
-# Windows / Linux system and recovery folders
-/$RECYCLE.BIN/**
-/System Volume Information/**
-/found.000/**
-/.Trash-1000/**
+# Windows / Linux system and recovery folders, at any depth: a folder used as a mount point
+# for another volume (e.g. D:\Untitled Folder) has its own unreadable System Volume Information,
+# and reading it fails with "Access is denied", which would end every round with an error.
+$RECYCLE.BIN/**
+System Volume Information/**
+found.000/**
+.Trash-1000/**
 
 # Installed Steam games (Steam can re-download them)
 /SteamLibrary/**
