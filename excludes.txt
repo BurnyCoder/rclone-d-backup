@@ -1,0 +1,31 @@
+# rclone exclude patterns for the D:\ -> Google Drive backup (used with --exclude-from).
+# Syntax: https://rclone.org/filtering/
+#   A leading "/" anchors the pattern at the root of the source (D:\).
+#   No leading "/" matches a folder with that name at any depth.
+#   "dir/**" also stops rclone from scanning inside that folder at all.
+
+# Windows / Linux system and recovery folders
+/$RECYCLE.BIN/**
+/System Volume Information/**
+/found.000/**
+/.Trash-1000/**
+
+# Installed Steam games (Steam can re-download them)
+/SteamLibrary/**
+
+# Re-downloadable package and model caches in D:\AI
+/AI/uv-cache/**
+/AI/hfc/**
+/AI/hf_cache/hub/**
+/AI/hf_cache/datasets/**
+/AI/hf_cache/xet/**
+# D:\AI\hf_cache\trackio\ is kept on purpose: local Trackio experiment logs
+
+# Python / JS environments and tool caches, at any depth (rebuildable)
+.venv/**
+venv/**
+node_modules/**
+__pycache__/**
+.pytest_cache/**
+.ruff_cache/**
+.mypy_cache/**
