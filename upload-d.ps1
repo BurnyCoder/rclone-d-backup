@@ -14,7 +14,9 @@
          and doesn't re-check Drive (--no-check-dest, so --retries 1: a retry would upload twice).
          A dropout fails only the files being read at that moment; the run carries on.
          --order-by size,mixed,75 gives 3 of 4 upload slots to the smallest files and 1 to the
-         largest, so big files get most of the bandwidth and finish quickly.
+         largest (within rclone's backlog of 10,000 queued files; no --check-first, which would
+         stat and hold all ~1.3 M files before the first upload), so big files get most of the
+         bandwidth and finish sooner.
        - files whose size changed since they were uploaded in a normal checking run (replaces them).
        - files over -SplitAboveMiB as pieces of -PartSizeMiB (<name>.part0001-of-0044, ...):
          rclone can't resume an interrupted Drive upload, so a 40 GiB file (~4.5 h at 2.6 MiB/s)
@@ -194,7 +196,7 @@ if (-not (Test-Path $excludes)) { throw "Exclude list not found: $excludes" }
 New-Item -ItemType Directory -Force -Path $LogDir, $StateDir | Out-Null
 
 $copyNewArgs = @('copy', $Source, $Destination, '--files-from-raw', $todoNew, '--no-traverse', '--no-check-dest',
-                 '--retries', '1', '--check-first', '--order-by', 'size,mixed,75', '--transfers', '4', '--checkers', '4') + $uploadArgs + $progressArgs
+                 '--retries', '1', '--order-by', 'size,mixed,75', '--transfers', '4', '--checkers', '4') + $uploadArgs + $progressArgs
 $copyChgArgs = @('copy', $Source, $Destination, '--files-from-raw', $todoChg, '--no-traverse',
                  '--transfers', '4', '--checkers', '4') + $uploadArgs + $progressArgs
 $finalArgs   = @('copy', $Source, $Destination) + $filterArgs + @('--max-size', ('{0}M' -f $SplitAboveMiB), '--fast-list',
@@ -262,6 +264,7 @@ for ($cycle = 1; ; $cycle++) {
         $size = [long]$line.Substring(0, $i)
         $path = $line.Substring($i + 1)
         if ($size -gt $splitBytes) {
+            if ($onDrive.Contains($line)) { continue }   # already on Drive as one whole file (uploaded earlier)
             $parts = @(Get-Parts $size $path | Where-Object { -not $onDrive.Contains(('{0};{1}' -f $_.Length, $_.Path)) })
             if ($parts.Count) {
                 $big.Add([pscustomobject]@{ Path = $path; Parts = $parts })
@@ -274,10 +277,16 @@ for ($cycle = 1; ; $cycle++) {
             $leftBytes += $size
         }
     }
-    $left = $new.Count + $changed.Count + $leftParts
+    $nNew = $new.Count; $nChg = $changed.Count
+    if ($nNew) { Save-Lines $todoNew $new.ToArray() }
+    if ($nChg) { Save-Lines $todoChg $changed.ToArray() }
+    $onDriveCount = $onDrive.Count; $localCount = $local.Count
+    $local = $null; $onDrive = $null; $onDrivePaths = $null; $new = $null; $changed = $null; $r = $null
+    [GC]::Collect()   # these lists hold ~1 GB for ~1.3 million files; rclone needs the RAM more
+    $left = $nNew + $nChg + $leftParts
     $scanState = if (Test-Path $localOk) { 'complete' } else { 'INCOMPLETE, rescanning next cycle' }
     Write-LoopLog ('Cycle {0}: {1} files on Drive; left: {2} new, {3} changed, {4} pieces of {5} big files = {6:N1} GiB (local list: {7} files, {8}).' -f `
-        $cycle, $r.Lines.Count, $new.Count, $changed.Count, $leftParts, $big.Count, ($leftBytes / 1GB), $local.Count, $scanState)
+        $cycle, $onDriveCount, $nNew, $nChg, $leftParts, $big.Count, ($leftBytes / 1GB), $localCount, $scanState)
 
     # 4. Nothing missing: one full checking copy catches anything added or changed since the scan.
     if ($left -eq 0) {
@@ -308,15 +317,13 @@ for ($cycle = 1; ; $cycle++) {
     }
 
     $failed = $false
-    if ($new.Count) {
-        Save-Lines $todoNew $new.ToArray()
-        Write-LoopLog ('Cycle {0}: uploading {1} new files (log: {2}).' -f $cycle, $new.Count, $log)
+    if ($nNew) {
+        Write-LoopLog ('Cycle {0}: uploading {1} new files (log: {2}).' -f $cycle, $nNew, $log)
         & rclone @copyNewArgs --log-file $log
         if ($LASTEXITCODE -ne 0) { $failed = $true }
     }
-    if ($changed.Count -and -not (Test-UploadLimit $log)) {
-        Save-Lines $todoChg $changed.ToArray()
-        Write-LoopLog ('Cycle {0}: re-uploading {1} files that changed size.' -f $cycle, $changed.Count)
+    if ($nChg -and -not (Test-UploadLimit $log)) {
+        Write-LoopLog ('Cycle {0}: re-uploading {1} files that changed size.' -f $cycle, $nChg)
         & rclone @copyChgArgs --log-file $log
         if ($LASTEXITCODE -ne 0) { $failed = $true }
     }
