@@ -22,6 +22,10 @@ found.000/**
 # (allowed on Linux, not on Windows), so Windows lists "share" as a folder it then cannot open.
 # Both are the same 42-byte file (identical md5), and "Share" is still uploaded.
 /Backup/NTB Linux old/Desktop/desktop/share/**
+# Same clash in the home folder: a 50-byte file "downloads" next to the folder "Downloads".
+# Windows opens the folder instead ("Incorrect function"), so the file can't be read from
+# Windows at all. The "Downloads" folder is still uploaded (rclone filters are case-sensitive).
+/Backup/NTB Linux old/downloads
 
 # Hugging Face download caches, at any depth: D:\AI\hf_cache plus per-project caches such as
 # D:\AI\ep-grpo\hf_cache and D:\AI\shared\huggingface. They are named either hf_cache or
