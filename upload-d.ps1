@@ -10,6 +10,9 @@
        every cycle. A scan cut short by a dropout is retried; a partial list is still used.
     2. Lists what is already on Drive (rclone lsf --fast-list). This only talks to Google.
     3. Uploads what is missing (same path and size = already there):
+       - first, the new files in the -First folders (default: Backup). Everything else waits
+         until a cycle finds none of them missing, or until a cycle makes no progress on them
+         (files that can't be read), so unreadable files there can't hold up the rest.
        - new files in one rclone run limited to those files (--files-from-raw; rclone lists only
          the folders that hold them, folder by folder, and starts uploading right away) that
          doesn't re-check Drive (--no-check-dest, so --retries 1: a retry would upload twice).
@@ -66,6 +69,8 @@ param(
     [int]$LimitWaitHours = 6,
     # Stop after this many cycles in a row that leave as much to do as the cycle before.
     [int]$MaxStuckCycles = 3,
+    # Top-level folders (relative to -Source) whose files are all uploaded before anything else.
+    [string[]]$First = @('Backup'),
     # Folder for the file lists (kept between runs, so a restart doesn't re-scan the drive).
     [string]$StateDir = (Join-Path $PSScriptRoot 'state'),
     # Folder for loop.log and the per-cycle rclone logs.
@@ -79,6 +84,9 @@ $loopLog   = Join-Path $LogDir 'loop.log'
 $localList = Join-Path $StateDir 'local.txt'     # "size;path" of every local file to back up
 $localOk   = Join-Path $StateDir 'local.ok'      # exists when that scan finished without errors
 $todoNew   = Join-Path $StateDir 'todo-new.txt'
+$todoFirst = Join-Path $StateDir 'todo-first.txt'
+# "Backup" -> "Backup/", the form paths take in the file lists.
+$firstPrefixes = @($First | Where-Object { $_ } | ForEach-Object { ($_ -replace '\\', '/').Trim('/') + '/' })
 $todoChg   = Join-Path $StateDir 'todo-changed.txt'
 $splitBytes = $SplitAboveMiB * 1MB
 $partBytes  = $PartSizeMiB * 1MB
@@ -198,8 +206,12 @@ if (-not (Get-Command rclone -ErrorAction SilentlyContinue)) { throw 'rclone is 
 if (-not (Test-Path $excludes)) { throw "Exclude list not found: $excludes" }
 New-Item -ItemType Directory -Force -Path $LogDir, $StateDir | Out-Null
 
-$copyNewArgs = @('copy', $Source, $Destination, '--files-from-raw', $todoNew, '--no-check-dest',
-                 '--retries', '1', '--order-by', 'size,mixed,75', '--transfers', '4', '--checkers', '4') + $uploadArgs + $progressArgs
+function Get-CopyNewArgs([string]$List) {
+    @('copy', $Source, $Destination, '--files-from-raw', $List, '--no-check-dest',
+      '--retries', '1', '--order-by', 'size,mixed,75', '--transfers', '4', '--checkers', '4') + $uploadArgs + $progressArgs
+}
+$copyFirstArgs = Get-CopyNewArgs $todoFirst
+$copyNewArgs   = Get-CopyNewArgs $todoNew
 $copyChgArgs = @('copy', $Source, $Destination, '--files-from-raw', $todoChg,
                  '--transfers', '4', '--checkers', '4') + $uploadArgs + $progressArgs
 $finalArgs   = @('copy', $Source, $Destination) + $filterArgs + @('--max-size', ('{0}M' -f $SplitAboveMiB), '--fast-list',
@@ -208,6 +220,7 @@ $finalArgs   = @('copy', $Source, $Destination) + $filterArgs + @('--max-size', 
 if ($WhatIf) {
     Write-Host ('scan:    rclone {0}' -f (($lsfArgs + $Source + $filterArgs + @('--checkers', '4')) -join ' '))
     Write-Host ('drive:   rclone {0}' -f (($lsfArgs + '--fast-list' + $Destination) -join ' '))
+    Write-Host ('first:   rclone {0}   (new files in: {1})' -f ($copyFirstArgs -join ' '), ($firstPrefixes -join ' '))
     Write-Host ('new:     rclone {0}' -f ($copyNewArgs -join ' '))
     Write-Host ('changed: rclone {0}' -f ($copyChgArgs -join ' '))
     Write-Host ('big:     rclone rcat --size <n> ... "{0}/<path>.partNNNN-of-NNNN"  (files over {1} MiB, {2} MiB pieces)' -f $Destination, $SplitAboveMiB, $PartSizeMiB)
@@ -226,6 +239,7 @@ if (-not $owned) {
 }
 
 $lastLeft = [long]::MaxValue
+$lastFirst = [long]::MaxValue
 $stuck = 0
 for ($cycle = 1; ; $cycle++) {
     $log = Join-Path $LogDir ('cycle-{0:D3}-{1}.log' -f $cycle, (Get-Date -Format 'yyyyMMdd-HHmmss'))
@@ -258,6 +272,7 @@ for ($cycle = 1; ; $cycle++) {
 
     # 3. What is missing: new files, files whose size changed, and pieces of big files.
     $new = New-Object System.Collections.Generic.List[string]
+    $newFirst = New-Object System.Collections.Generic.List[string]
     $changed = New-Object System.Collections.Generic.List[string]
     $big = New-Object System.Collections.Generic.List[object]
     $leftBytes = [long]0; $leftParts = 0
@@ -276,20 +291,26 @@ for ($cycle = 1; ; $cycle++) {
             }
         }
         elseif (-not $onDrive.Contains($line)) {
-            if ($onDrivePaths.Contains($path)) { $changed.Add($path) } else { $new.Add($path) }
+            if ($onDrivePaths.Contains($path)) { $changed.Add($path) }
+            else {
+                $isFirst = $false
+                foreach ($fp in $firstPrefixes) { if ($path.StartsWith($fp, [System.StringComparison]::Ordinal)) { $isFirst = $true; break } }
+                if ($isFirst) { $newFirst.Add($path) } else { $new.Add($path) }
+            }
             $leftBytes += $size
         }
     }
-    $nNew = $new.Count; $nChg = $changed.Count
+    $nFirst = $newFirst.Count; $nNew = $new.Count; $nChg = $changed.Count
+    if ($nFirst) { Save-Lines $todoFirst $newFirst.ToArray() }
     if ($nNew) { Save-Lines $todoNew $new.ToArray() }
     if ($nChg) { Save-Lines $todoChg $changed.ToArray() }
     $onDriveCount = $onDrive.Count; $localCount = $local.Count
-    $local = $null; $onDrive = $null; $onDrivePaths = $null; $new = $null; $changed = $null; $r = $null
+    $local = $null; $onDrive = $null; $onDrivePaths = $null; $new = $null; $newFirst = $null; $changed = $null; $r = $null
     [GC]::Collect()   # these lists hold ~1 GB for ~1.3 million files; rclone needs the RAM more
-    $left = $nNew + $nChg + $leftParts
+    $left = $nFirst + $nNew + $nChg + $leftParts
     $scanState = if (Test-Path $localOk) { 'complete' } else { 'INCOMPLETE, rescanning next cycle' }
-    Write-LoopLog ('Cycle {0}: {1} files on Drive; left: {2} new, {3} changed, {4} pieces of {5} big files = {6:N1} GiB (local list: {7} files, {8}).' -f `
-        $cycle, $onDriveCount, $nNew, $nChg, $leftParts, $big.Count, ($leftBytes / 1GB), $localCount, $scanState)
+    Write-LoopLog ('Cycle {0}: {1} files on Drive; left: {2} new in {3} + {4} other new, {5} changed, {6} pieces of {7} big files = {8:N1} GiB (local list: {9} files, {10}).' -f `
+        $cycle, $onDriveCount, $nFirst, ($First -join ', '), $nNew, $nChg, $leftParts, $big.Count, ($leftBytes / 1GB), $localCount, $scanState)
 
     # 4. Nothing missing: one full checking copy catches anything added or changed since the scan.
     if ($left -eq 0) {
@@ -319,30 +340,42 @@ for ($cycle = 1; ; $cycle++) {
         exit 1
     }
 
+    # The -First folders go first. If that run had errors and still made progress since the last
+    # cycle, the rest waits for a retry; with no progress (unreadable files) the rest goes ahead.
     $failed = $false
-    if ($nNew) {
+    if ($nFirst) {
+        Write-LoopLog ('Cycle {0}: uploading {1} new files in {2} first (log: {3}).' -f $cycle, $nFirst, ($First -join ', '), $log)
+        & rclone @copyFirstArgs --log-file $log
+        if ($LASTEXITCODE -ne 0) { $failed = $true }
+    }
+    $holdRest = $failed -and ($nFirst -lt $lastFirst)
+    $lastFirst = $nFirst
+    $restFailed = $false
+    if ($nNew -and -not $holdRest -and -not (Test-UploadLimit $log)) {
         Write-LoopLog ('Cycle {0}: uploading {1} new files (log: {2}).' -f $cycle, $nNew, $log)
         & rclone @copyNewArgs --log-file $log
-        if ($LASTEXITCODE -ne 0) { $failed = $true }
+        if ($LASTEXITCODE -ne 0) { $restFailed = $true }
     }
-    if ($nChg -and -not (Test-UploadLimit $log)) {
+    if ($nChg -and -not $holdRest -and -not (Test-UploadLimit $log)) {
         Write-LoopLog ('Cycle {0}: re-uploading {1} files that changed size.' -f $cycle, $nChg)
         & rclone @copyChgArgs --log-file $log
-        if ($LASTEXITCODE -ne 0) { $failed = $true }
+        if ($LASTEXITCODE -ne 0) { $restFailed = $true }
     }
     foreach ($file in $big) {
-        if ($failed -or (Test-UploadLimit $log)) { break }
+        if ($holdRest -or $restFailed -or (Test-UploadLimit $log)) { break }
         Write-LoopLog ('Cycle {0}: uploading {1} pieces of {2}' -f $cycle, $file.Parts.Count, $file.Path)
         $localPath = Join-Path $Source ($file.Path -replace '/', '\')
         foreach ($part in $file.Parts) {
-            if (-not (Send-Part $localPath $part $log)) { $failed = $true; break }
+            if (-not (Send-Part $localPath $part $log)) { $restFailed = $true; break }
             Write-LoopLog ('  {0} done' -f $part.Path)
         }
     }
+    if ($restFailed) { $failed = $true }
 
     if (Test-UploadLimit $log) {
         Write-LoopLog ('Cycle {0}: Google''s daily upload limit reached. Waiting {1} h.' -f $cycle, $LimitWaitHours)
         $lastLeft = [long]::MaxValue   # waiting for the quota isn't "no progress"
+        $lastFirst = [long]::MaxValue
         Start-Sleep -Seconds ($LimitWaitHours * 3600)
     }
     elseif ($failed) {

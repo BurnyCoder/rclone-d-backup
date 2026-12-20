@@ -11,6 +11,7 @@ Copies a whole Windows drive (`D:\`) into one Google Drive folder (`Backups/D-dr
 1. **Scan once.** It lists every local file to back up ([`rclone lsf`](https://rclone.org/commands/rclone_lsf/) with the filters below) into `state\local.txt`. Later cycles reuse the list instead of re-scanning the drive. A scan cut short by a dropout is retried.
 2. **Ask Drive what it has** (`rclone lsf --fast-list`). This only talks to Google, not to `D:\`.
 3. **Upload what's missing** (a file with the same path and size counts as done):
+   - New files in the `-First` folders (default `Backup`) go first. Everything else waits until none of them is missing, or until a cycle makes no progress on them (files that can't be read), so an unreadable file there can't hold up the rest.
    - New files go in one run limited to those files (`--files-from-raw`: rclone lists only the folders holding them and starts uploading right away) that doesn't re-check Drive (`--no-check-dest`, so `--retries 1`, since a retry would upload twice; see [rclone docs](https://rclone.org/docs/#no-check-dest)). A dropout fails only the few files being read at that moment, and the run carries on. `--order-by size,mixed,75` gives 3 of the 4 upload slots to the smallest files and 1 to the largest, so big files get most of the bandwidth and finish sooner.
    - Files whose size changed since they were uploaded go through a normal checking `rclone copy`, which replaces them rather than adding a duplicate.
    - Files over 10 GiB are uploaded as 1 GiB pieces, `<name>.part0001-of-0044` and so on, with [`rclone rcat`](https://rclone.org/commands/rclone_rcat/). A 40 GiB file needs about 4.5 h at 2.6 MiB/s and would almost never finish between dropouts; a 1 GiB piece takes about 7 minutes. The script checks each piece's MD5 against the MD5 Drive reports. See *Restore a split file* below.
@@ -20,7 +21,7 @@ After an error it doesn't wait a fixed time: it waits until `D:\` answers again,
 
 ## Files
 
-- [`upload-d.ps1`](upload-d.ps1): the loop. Parameters: `-Source`, `-Destination`, `-SplitAboveMiB` (10240), `-PartSizeMiB` (1024), `-LimitWaitHours` (6), `-MaxStuckCycles` (3), `-StateDir`, `-LogDir`, and `-WhatIf`, which prints the rclone commands and exits.
+- [`upload-d.ps1`](upload-d.ps1): the loop. Parameters: `-Source`, `-Destination`, `-First` (`Backup`), `-SplitAboveMiB` (10240), `-PartSizeMiB` (1024), `-LimitWaitHours` (6), `-MaxStuckCycles` (3), `-StateDir`, `-LogDir`, and `-WhatIf`, which prints the rclone commands and exits.
 - [`excludes.txt`](excludes.txt): [rclone filter patterns](https://rclone.org/filtering/). A leading `/` anchors a pattern at the drive root; without one, it matches a folder of that name at any depth. Excluded:
   - system and recycle folders, at any depth (a folder used as a volume mount point has its own unreadable `System Volume Information`)
   - `SteamLibrary`
