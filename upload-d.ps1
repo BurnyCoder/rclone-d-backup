@@ -10,8 +10,11 @@
        every cycle. A scan cut short by a dropout is retried; a partial list is still used.
     2. Lists what is already on Drive (rclone lsf --fast-list). This only talks to Google.
     3. Uploads what is missing (same path and size = already there):
-       - new files in one rclone run that reads only those files (--files-from-raw, --no-traverse)
-         and doesn't re-check Drive (--no-check-dest, so --retries 1: a retry would upload twice).
+       - new files in one rclone run limited to those files (--files-from-raw; rclone lists only
+         the folders that hold them, folder by folder, and starts uploading right away) that
+         doesn't re-check Drive (--no-check-dest, so --retries 1: a retry would upload twice).
+         Not --no-traverse: it stats every listed file one by one (~78/s on this drive) and builds
+         the whole list before the first upload, about 4.5 h for 1.27 M files.
          A dropout fails only the files being read at that moment; the run carries on.
          --order-by size,mixed,75 gives 3 of 4 upload slots to the smallest files and 1 to the
          largest (within rclone's backlog of 10,000 queued files; no --check-first, which would
@@ -195,9 +198,9 @@ if (-not (Get-Command rclone -ErrorAction SilentlyContinue)) { throw 'rclone is 
 if (-not (Test-Path $excludes)) { throw "Exclude list not found: $excludes" }
 New-Item -ItemType Directory -Force -Path $LogDir, $StateDir | Out-Null
 
-$copyNewArgs = @('copy', $Source, $Destination, '--files-from-raw', $todoNew, '--no-traverse', '--no-check-dest',
+$copyNewArgs = @('copy', $Source, $Destination, '--files-from-raw', $todoNew, '--no-check-dest',
                  '--retries', '1', '--order-by', 'size,mixed,75', '--transfers', '4', '--checkers', '4') + $uploadArgs + $progressArgs
-$copyChgArgs = @('copy', $Source, $Destination, '--files-from-raw', $todoChg, '--no-traverse',
+$copyChgArgs = @('copy', $Source, $Destination, '--files-from-raw', $todoChg,
                  '--transfers', '4', '--checkers', '4') + $uploadArgs + $progressArgs
 $finalArgs   = @('copy', $Source, $Destination) + $filterArgs + @('--max-size', ('{0}M' -f $SplitAboveMiB), '--fast-list',
                  '--transfers', '4', '--checkers', '4') + $uploadArgs + $progressArgs
