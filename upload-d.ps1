@@ -1,30 +1,49 @@
 <#
 .SYNOPSIS
-  Copy D:\ to Google Drive with rclone, resuming across Google's ~750 GiB/day upload limit.
+  Copy D:\ to Google Drive with rclone, built to keep going on a USB drive that disconnects
+  every hour or two.
 
 .DESCRIPTION
-  Runs `rclone copy` in rounds. Every round re-checks all files and uploads only what is
-  missing or changed (same size + modification time = skipped), so re-running this script
-  at any time (for example after a reboot) resumes where it stopped. `copy` never deletes
-  anything on Drive.
-
-  How each round ends:
-    exit code 0                      -> everything is on Drive; stop.
-    log has "Received upload limit"  -> Google's daily upload quota was hit; wait, run again.
-    any other non-zero exit code     -> ordinary errors (e.g. a file locked by another program, or
-                                        the USB drive dropping out for a moment); wait and retry.
-                                        Stop only after a few such rounds in a row that copied
-                                        nothing, and print the last ERROR lines.
+  Works in cycles. Each cycle:
+    1. Lists every local file to back up (rclone lsf, with the filters below). The list is saved
+       in state\local.txt and reused by later cycles, so the flaky drive is scanned once, not
+       every cycle. A scan cut short by a dropout is retried; a partial list is still used.
+    2. Lists what is already on Drive (rclone lsf --fast-list). This only talks to Google.
+    3. Uploads what is missing (same path and size = already there):
+       - new files in one rclone run that reads only those files (--files-from-raw, --no-traverse)
+         and doesn't re-check Drive (--no-check-dest, so --retries 1: a retry would upload twice).
+         A dropout fails only the files being read at that moment; the run carries on.
+         --order-by size,mixed,75 gives 3 of 4 upload slots to the smallest files and 1 to the
+         largest, so big files get most of the bandwidth and finish quickly.
+       - files whose size changed since they were uploaded in a normal checking run (replaces them).
+       - files over -SplitAboveMiB as pieces of -PartSizeMiB (<name>.part0001-of-0044, ...):
+         rclone can't resume an interrupted Drive upload, so a 40 GiB file (~4.5 h at 2.6 MiB/s)
+         would almost never finish between dropouts; a 1 GiB piece takes ~7 min. Each piece's MD5
+         is checked against the MD5 Drive reports. Restore with: copy /b <name>.part* <name>
+         (or `cat <name>.part* > <name>`; the zero-padded numbers sort in order).
+    4. When nothing is missing: one ordinary full `rclone copy` (scans everything, compares size
+       and modification time) to catch files added or changed since the list was made.
+       Exit 0 there means everything is on Drive.
+  After errors it doesn't wait a fixed time: it waits until D:\ answers again, then 1 minute.
+  A cycle that leaves as much to do as the one before triggers a rescan (files may have been
+  deleted or renamed); after -MaxStuckCycles such cycles in a row (for example files that can't
+  be read at all) it stops and prints the last ERROR lines.
+  `copy` and `rcat` never delete anything on Drive; the only deletion is of a piece this script
+  just uploaded whose MD5 didn't match.
 
   Sources:
-    rclone copy ..................... https://rclone.org/commands/rclone_copy/
+    rclone copy / lsf / rcat ........ https://rclone.org/commands/rclone_copy/
+                                      https://rclone.org/commands/rclone_lsf/
+                                      https://rclone.org/commands/rclone_rcat/
+    --order-by, --check-first, --no-check-dest, --retries, --no-traverse:
+                                      https://rclone.org/docs/
+    --files-from-raw, filters ....... https://rclone.org/filtering/
     Drive flags and the 750 GiB/day . https://rclone.org/drive/  (--drive-stop-on-upload-limit,
-                                      --drive-chunk-size; "about 2 files per second")
-    The "Received upload limit error" log line is printed by rclone's Drive backend when
+                                      --drive-chunk-size, --fast-list; "about 2 files per second")
+    "Received upload limit error" is the line rclone's Drive backend logs when
     --drive-stop-on-upload-limit fires:
       https://github.com/rclone/rclone/blob/v1.76.0/backend/drive/drive.go  (lines 960-971)
-    Filter file syntax .............. https://rclone.org/filtering/
-    Exit codes ...................... https://rclone.org/docs/#exit-code
+    No resume of interrupted Drive uploads: https://forum.rclone.org/t/can-rclone-resume-google-drive-uploads/2931
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\upload-d.ps1
@@ -34,66 +53,165 @@ param(
     [string]$Source = 'D:\',
     # rclone remote:path that receives the copy (remote "drive" from `rclone listremotes`).
     [string]$Destination = 'drive:Backups/D-drive-2026-12-19',
-    # Hard cap on rounds so a persistent problem can't loop forever.
-    [int]$MaxRounds = 15,
-    # Google's upload quota is a rolling 24 h window, so retrying every few hours is cheap:
-    # a round that hits the limit again ends within seconds.
+    # Files larger than this are uploaded in pieces (10 GiB ~ 66 min at 2.6 MiB/s).
+    [long]$SplitAboveMiB = 10240,
+    # Piece size for those files (1 GiB ~ 7 min at 2.6 MiB/s).
+    [long]$PartSizeMiB = 1024,
+    # Google's upload quota is a rolling 24 h window; retry this often after hitting it.
     [int]$LimitWaitHours = 6,
-    # Pause after a round that ended with ordinary errors (locked or changing files).
-    [int]$ErrorWaitMinutes = 30,
-    # Stop after this many ordinary-error rounds in a row that copied nothing, and show the errors.
-    # A round that copied at least one file resets the count, so brief drive dropouts can't stop it.
-    [int]$MaxErrorRounds = 3,
-    # Print the rclone command each round would run, then exit without copying.
+    # Stop after this many cycles in a row that leave as much to do as the cycle before.
+    [int]$MaxStuckCycles = 3,
+    # Folder for the file lists (kept between runs, so a restart doesn't re-scan the drive).
+    [string]$StateDir = (Join-Path $PSScriptRoot 'state'),
+    # Folder for loop.log and the per-cycle rclone logs.
+    [string]$LogDir = (Join-Path $PSScriptRoot 'logs'),
+    # Print the rclone commands, then exit without copying.
     [switch]$WhatIf
 )
 
-# Paths next to this script, so it works wherever the folder is cloned.
-$excludes = Join-Path $PSScriptRoot 'excludes.txt'
-$logDir   = Join-Path $PSScriptRoot 'logs'
-$loopLog  = Join-Path $logDir 'loop.log'
+$excludes  = Join-Path $PSScriptRoot 'excludes.txt'
+$loopLog   = Join-Path $LogDir 'loop.log'
+$localList = Join-Path $StateDir 'local.txt'     # "size;path" of every local file to back up
+$localOk   = Join-Path $StateDir 'local.ok'      # exists when that scan finished without errors
+$todoNew   = Join-Path $StateDir 'todo-new.txt'
+$todoChg   = Join-Path $StateDir 'todo-changed.txt'
+$splitBytes = $SplitAboveMiB * 1MB
+$partBytes  = $PartSizeMiB * 1MB
+$utf8 = New-Object System.Text.UTF8Encoding $false   # UTF-8 without BOM: rclone reads list files as UTF-8
+# Decode rclone's stdout as UTF-8, so non-ASCII file names in `rclone lsf` output survive.
+try { [Console]::OutputEncoding = $utf8 } catch { }   # throws when there is no console window
 
-# Write a timestamped line to the terminal and to logs\loop.log (one line per loop event).
+# Skip system folders, caches and environments (see excludes.txt), and any folder that marks
+# itself as a Python virtual environment (pyvenv.cfg, PEP 405: https://peps.python.org/pep-0405/)
+# or a regenerable cache (CACHEDIR.TAG, https://bford.info/cachedir/), whatever its name.
+# No --links: symlinks are skipped with a NOTICE; WSL-created ones can't be read from Windows.
+$filterArgs = @('--exclude-from', $excludes, '--exclude-if-present', 'pyvenv.cfg', '--exclude-if-present', 'CACHEDIR.TAG')
+# Make Google's daily-quota error fatal so the loop can wait it out; 64 MiB chunks (default 8).
+$uploadArgs = @('--drive-stop-on-upload-limit', '--drive-chunk-size', '64M', '--log-level', 'INFO')
+$progressArgs = @('--progress', '--stats-one-line-date')
+$lsfArgs = @('lsf', '-R', '--files-only', '--format', 'sp', '--separator', ';')
+
 function Write-LoopLog([string]$Message) {
     $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
     Write-Host $line
-    Add-Content -Path $loopLog -Value $line
+    Add-Content -Path $loopLog -Value $line -Encoding UTF8
+}
+
+# Write lines with LF endings and no BOM: --files-from-raw keeps every character, so a CR
+# would become part of the file name.
+function Save-Lines([string]$Path, [string[]]$Lines) {
+    [System.IO.File]::WriteAllText($Path, (($Lines -join "`n") + "`n"), $utf8)
+}
+
+# Run rclone and return its stdout lines (UTF-8) and exit code. Its log goes to --log-file.
+function Invoke-RcloneList([string[]]$ArgList) {
+    $out = & rclone @ArgList
+    $code = $LASTEXITCODE
+    return @{ Lines = [string[]]@($out | Where-Object { $_ }); Code = $code }
+}
+
+function Test-Source {
+    try { $null = Get-ChildItem -LiteralPath $Source -Force -ErrorAction Stop | Select-Object -First 1; return $true }
+    catch { return $false }
+}
+
+# Block until the source drive answers again (after a USB dropout or while it is unplugged).
+function Wait-Source {
+    if (Test-Source) { return }
+    Write-LoopLog ('{0} is not readable (drive disconnected?). Waiting for it to come back.' -f $Source)
+    while (-not (Test-Source)) { Start-Sleep -Seconds 60 }
+    Write-LoopLog ('{0} is back.' -f $Source)
+}
+
+function Test-UploadLimit([string]$Log) {
+    (Test-Path $Log) -and (Select-String -Path $Log -Pattern 'Received upload limit error' -SimpleMatch -Quiet)
+}
+
+# The pieces a big file is stored as: <path>.part0001-of-0044 and so on.
+function Get-Parts([long]$Size, [string]$Path) {
+    $n = [long][Math]::Ceiling($Size / $partBytes)
+    for ($k = 1; $k -le $n; $k++) {
+        $offset = ($k - 1) * $partBytes
+        [pscustomobject]@{
+            Offset = $offset
+            Length = [Math]::Min($partBytes, $Size - $offset)
+            Path   = '{0}.part{1:D4}-of-{2:D4}' -f $Path, $k, $n
+        }
+    }
+}
+
+# Stream one byte range of a local file into `rclone rcat`, then compare the MD5 of what was
+# sent with the MD5 Drive reports for the uploaded piece. Returns $true if the piece is good.
+# https://learn.microsoft.com/dotnet/api/system.diagnostics.processstartinfo
+function Send-Part([string]$LocalPath, $Part, [string]$Log) {
+    $remote = '{0}/{1}' -f $Destination, $Part.Path
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = (Get-Command rclone).Source
+    # Windows file names can't contain '"', so quoting the remote path is enough.
+    $psi.Arguments = 'rcat --size {0} --drive-stop-on-upload-limit --drive-chunk-size 64M --log-level INFO --log-file "{1}" "{2}"' -f $Part.Length, $Log, $remote
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $md5 = [System.Security.Cryptography.MD5]::Create()
+    $fs = $null; $p = $null
+    try {
+        $fs = New-Object System.IO.FileStream($LocalPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read, 8MB)
+        $null = $fs.Seek($Part.Offset, [System.IO.SeekOrigin]::Begin)
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $stdin = $p.StandardInput.BaseStream
+        $buf = New-Object byte[] (8MB)
+        $left = $Part.Length
+        while ($left -gt 0) {
+            $n = $fs.Read($buf, 0, [int][Math]::Min([long]$buf.Length, $left))
+            if ($n -le 0) { throw 'file ended early' }
+            $null = $md5.TransformBlock($buf, 0, $n, $null, 0)
+            $stdin.Write($buf, 0, $n)
+            $left -= $n
+        }
+        $null = $md5.TransformFinalBlock($buf, 0, 0)
+        $stdin.Close()
+        $p.WaitForExit()
+        if ($p.ExitCode -ne 0) { return $false }
+        $want = ([BitConverter]::ToString($md5.Hash) -replace '-', '').ToLowerInvariant()
+        $got = (& rclone lsf --format h --hash MD5 --log-file $Log $remote | Select-Object -First 1)
+        if ($got -eq $want) { return $true }
+        Write-LoopLog ('  MD5 mismatch on {0} (sent {1}, Drive has {2}); deleting that piece.' -f $Part.Path, $want, $got)
+        & rclone deletefile --log-file $Log $remote
+        return $false
+    }
+    catch {
+        Write-LoopLog ('  Piece {0} failed: {1}' -f $Part.Path, $_.Exception.Message)
+        if ($p -and -not $p.HasExited) { $p.Kill() }   # an unfinished upload leaves no file on Drive
+        return $false
+    }
+    finally {
+        if ($fs) { $fs.Dispose() }
+        $md5.Dispose()
+    }
 }
 
 if (-not (Get-Command rclone -ErrorAction SilentlyContinue)) { throw 'rclone is not on PATH. Install it with: winget install Rclone.Rclone' }
 if (-not (Test-Path $excludes)) { throw "Exclude list not found: $excludes" }
-New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+New-Item -ItemType Directory -Force -Path $LogDir, $StateDir | Out-Null
 
-# rclone arguments shared by every round (the per-round --log-file is added below).
-$rcloneArgs = @(
-    'copy', $Source, $Destination,
-    '--exclude-from', $excludes,        # skip system folders, caches, envs (see excludes.txt)
-    # Skip any folder that marks itself as a Python virtual environment or as a cache, whatever its
-    # name (e.g. "myenv"): every venv has pyvenv.cfg at its root (PEP 405, https://peps.python.org/pep-0405/),
-    # and CACHEDIR.TAG marks regenerable caches (https://bford.info/cachedir/; uv, pytest, ruff, mypy and
-    # cargo write it; restic/borg/tar --exclude-caches honour it). https://rclone.org/filtering/#exclude-if-present
-    '--exclude-if-present', 'pyvenv.cfg',
-    '--exclude-if-present', 'CACHEDIR.TAG',
-    # No --links: symlinks are skipped with a NOTICE ("Can't follow symlink without -L").
-    # With --links, WSL-created symlinks (reparse tag 0xA000001D), which Windows can't read,
-    # fail with ERROR "Failed to read link size" and would end every round with an error.
-    '--drive-stop-on-upload-limit',     # make the daily-quota error fatal so this loop can wait it out
-    '--drive-chunk-size', '64M',        # bigger upload chunks than the 8 MiB default; RAM ~ transfers x 64 MB
-    '--transfers', '4',                 # parallel file uploads (rclone default)
-    '--checkers', '4',                  # parallel size/modtime checks (default 8); fewer = less random I/O on the
-                                        # USB disk, which has logged controller/paging errors (System log, disk 11/51)
-    '--progress', '--stats-one-line-date', # live one-line progress in the terminal
-    '--log-level', 'INFO'               # log every copied file, plus all errors, to the round's log file
-)
+$copyNewArgs = @('copy', $Source, $Destination, '--files-from-raw', $todoNew, '--no-traverse', '--no-check-dest',
+                 '--retries', '1', '--check-first', '--order-by', 'size,mixed,75', '--transfers', '4', '--checkers', '4') + $uploadArgs + $progressArgs
+$copyChgArgs = @('copy', $Source, $Destination, '--files-from-raw', $todoChg, '--no-traverse',
+                 '--transfers', '4', '--checkers', '4') + $uploadArgs + $progressArgs
+$finalArgs   = @('copy', $Source, $Destination) + $filterArgs + @('--max-size', ('{0}M' -f $SplitAboveMiB), '--fast-list',
+                 '--transfers', '4', '--checkers', '4') + $uploadArgs + $progressArgs
 
 if ($WhatIf) {
-    Write-Host ('rclone {0} --log-file <logs\round-NN-<time>.log>' -f ($rcloneArgs -join ' '))
+    Write-Host ('scan:    rclone {0}' -f (($lsfArgs + $Source + $filterArgs + @('--checkers', '4')) -join ' '))
+    Write-Host ('drive:   rclone {0}' -f (($lsfArgs + '--fast-list' + $Destination) -join ' '))
+    Write-Host ('new:     rclone {0}' -f ($copyNewArgs -join ' '))
+    Write-Host ('changed: rclone {0}' -f ($copyChgArgs -join ' '))
+    Write-Host ('big:     rclone rcat --size <n> ... "{0}/<path>.partNNNN-of-NNNN"  (files over {1} MiB, {2} MiB pieces)' -f $Destination, $SplitAboveMiB, $PartSizeMiB)
+    Write-Host ('final:   rclone {0}' -f ($finalArgs -join ' '))
     exit 0
 }
 
-# Single-instance guard: two loops would upload the same files at once, wasting the daily
-# quota, and Drive allows duplicate names, so concurrent copies can leave duplicate files.
-# A named mutex is released automatically when this process exits, even if it is killed.
+# Single-instance guard: two loops would upload the same files at once, and Drive allows
+# duplicate names. A named mutex is released automatically when this process exits.
 # https://learn.microsoft.com/dotnet/api/system.threading.mutex
 $mutex = New-Object System.Threading.Mutex($false, 'Local\rclone-d-backup-upload')
 try { $owned = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $owned = $true }
@@ -102,44 +220,125 @@ if (-not $owned) {
     exit 2
 }
 
-$errorRounds = 0
-for ($round = 1; $round -le $MaxRounds; $round++) {
-    $log = Join-Path $logDir ('round-{0:D2}-{1}.log' -f $round, (Get-Date -Format 'yyyyMMdd-HHmmss'))
-    Write-LoopLog ('Round {0} of {1}: copying {2} -> {3}  (log: {4})' -f $round, $MaxRounds, $Source, $Destination, $log)
+$lastLeft = [long]::MaxValue
+$stuck = 0
+for ($cycle = 1; ; $cycle++) {
+    $log = Join-Path $LogDir ('cycle-{0:D3}-{1}.log' -f $cycle, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    Wait-Source
 
-    & rclone @rcloneArgs --log-file $log
-    $code = $LASTEXITCODE
-
-    if ($code -eq 0) {
-        Write-LoopLog ('Round {0} finished cleanly (exit 0). Everything is copied to {1}.' -f $round, $Destination)
-        exit 0
+    # 1. Local file list (reused until a full check finds changes).
+    if (-not ((Test-Path $localOk) -and (Test-Path $localList))) {
+        for ($scan = 1; $scan -le 3; $scan++) {
+            Write-LoopLog ('Cycle {0}: scanning {1} (attempt {2} of 3; log: {3})' -f $cycle, $Source, $scan, $log)
+            $r = Invoke-RcloneList ($lsfArgs + $Source + $filterArgs + @('--checkers', '4', '--log-file', $log))
+            Save-Lines $localList $r.Lines
+            if ($r.Code -eq 0) { Save-Lines $localOk @('scan finished without errors'); break }
+            Write-LoopLog ('  Scan incomplete (exit {0}, {1} files listed).' -f $r.Code, $r.Lines.Count)
+            Wait-Source
+        }
     }
+    $local = [System.IO.File]::ReadAllLines($localList, $utf8)
 
-    # rclone prints exactly this line when --drive-stop-on-upload-limit stops the run.
-    $hitLimit = (Test-Path $log) -and (Select-String -Path $log -Pattern 'Received upload limit error' -SimpleMatch -Quiet)
-    if ($hitLimit) {
-        $errorRounds = 0
-        Write-LoopLog ('Round {0} stopped at Google''s daily upload limit (exit {1}). Waiting {2} h, then resuming.' -f $round, $code, $LimitWaitHours)
-        Start-Sleep -Seconds ($LimitWaitHours * 3600)
+    # 2. What is on Drive already.
+    $r = Invoke-RcloneList ($lsfArgs + @('--fast-list', $Destination, '--log-file', $log))
+    if ($r.Code -eq 3) { $r.Lines = [string[]]@() }   # exit 3 = directory not found: nothing uploaded yet
+    elseif ($r.Code -ne 0) {
+        Write-LoopLog ('Cycle {0}: listing Drive failed (exit {1}); trying again in 5 min.' -f $cycle, $r.Code)
+        Start-Sleep -Seconds 300
+        continue
+    }
+    $onDrive = [System.Collections.Generic.HashSet[string]]::new([string[]]$r.Lines)
+    $onDrivePaths = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($line in $r.Lines) { $null = $onDrivePaths.Add($line.Substring($line.IndexOf(';') + 1)) }
+
+    # 3. What is missing: new files, files whose size changed, and pieces of big files.
+    $new = New-Object System.Collections.Generic.List[string]
+    $changed = New-Object System.Collections.Generic.List[string]
+    $big = New-Object System.Collections.Generic.List[object]
+    $leftBytes = [long]0; $leftParts = 0
+    foreach ($line in $local) {
+        $i = $line.IndexOf(';')
+        if ($i -lt 1) { continue }
+        $size = [long]$line.Substring(0, $i)
+        $path = $line.Substring($i + 1)
+        if ($size -gt $splitBytes) {
+            $parts = @(Get-Parts $size $path | Where-Object { -not $onDrive.Contains(('{0};{1}' -f $_.Length, $_.Path)) })
+            if ($parts.Count) {
+                $big.Add([pscustomobject]@{ Path = $path; Parts = $parts })
+                $leftParts += $parts.Count
+                foreach ($pt in $parts) { $leftBytes += $pt.Length }
+            }
+        }
+        elseif (-not $onDrive.Contains($line)) {
+            if ($onDrivePaths.Contains($path)) { $changed.Add($path) } else { $new.Add($path) }
+            $leftBytes += $size
+        }
+    }
+    $left = $new.Count + $changed.Count + $leftParts
+    $scanState = if (Test-Path $localOk) { 'complete' } else { 'INCOMPLETE, rescanning next cycle' }
+    Write-LoopLog ('Cycle {0}: {1} files on Drive; left: {2} new, {3} changed, {4} pieces of {5} big files = {6:N1} GiB (local list: {7} files, {8}).' -f `
+        $cycle, $r.Lines.Count, $new.Count, $changed.Count, $leftParts, $big.Count, ($leftBytes / 1GB), $local.Count, $scanState)
+
+    # 4. Nothing missing: one full checking copy catches anything added or changed since the scan.
+    if ($left -eq 0) {
+        if (-not (Test-Path $localOk)) { continue }
+        Write-LoopLog ('Cycle {0}: everything listed is on Drive; final full check-and-copy (log: {1}).' -f $cycle, $log)
+        & rclone @finalArgs --log-file $log
+        $code = $LASTEXITCODE
+        if ($code -eq 0) {
+            Write-LoopLog ('Finished: everything in {0} is on {1}.' -f $Source, $Destination)
+            exit 0
+        }
+        Write-LoopLog ('  Final copy ended with errors (exit {0}); rescanning and trying again.' -f $code)
+        Remove-Item -LiteralPath $localOk -ErrorAction SilentlyContinue
+        Wait-Source; Start-Sleep -Seconds 60
         continue
     }
 
-    # Count files this round uploaded (rclone logs "<path>: Copied (new)" or "Copied (replaced existing)" at INFO).
-    $copied = 0
-    if (Test-Path $log) { $copied = @(Select-String -Path $log -Pattern ': Copied (' -SimpleMatch).Count }
-    if ($copied -gt 0) { $errorRounds = 0 }   # progress was made, so the errors were not blocking
-    $errorRounds++
-    Write-LoopLog ('Round {0} ended with errors (exit {1}) after copying {2} files; {3} of {4} error rounds in a row.' -f $round, $code, $copied, $errorRounds, $MaxErrorRounds)
-    if ($errorRounds -ge $MaxErrorRounds) {
-        Write-LoopLog 'Stopping. Last ERROR lines from this round:'
-        if (Test-Path $log) {
-            Select-String -Path $log -Pattern 'ERROR' -SimpleMatch | Select-Object -Last 30 | ForEach-Object { Write-LoopLog $_.Line }
-        }
-        exit $code
+    # Stop only when cycles stop making progress (e.g. files that can't be read at all).
+    if ($left -ge $lastLeft) { $stuck++ } else { $stuck = 0 }
+    $lastLeft = $left
+    # No progress: rescan before giving up, in case listed files were deleted or renamed since.
+    if ($stuck -ge 1) { Remove-Item -LiteralPath $localOk -ErrorAction SilentlyContinue }
+    if ($stuck -ge $MaxStuckCycles) {
+        Write-LoopLog ('Stopping: {0} cycles in a row left {1} items to do. Last ERROR lines:' -f $stuck, $left)
+        Get-ChildItem (Join-Path $LogDir 'cycle-*.log') | Sort-Object LastWriteTime | Select-Object -Last 2 |
+            Select-String -Pattern 'ERROR' -SimpleMatch | Select-Object -Last 30 | ForEach-Object { Write-LoopLog $_.Line }
+        exit 1
     }
-    Write-LoopLog ('Waiting {0} min before retrying.' -f $ErrorWaitMinutes)
-    Start-Sleep -Seconds ($ErrorWaitMinutes * 60)
-}
 
-Write-LoopLog ('Reached {0} rounds without a clean finish. Run this script again to continue.' -f $MaxRounds)
-exit 1
+    $failed = $false
+    if ($new.Count) {
+        Save-Lines $todoNew $new.ToArray()
+        Write-LoopLog ('Cycle {0}: uploading {1} new files (log: {2}).' -f $cycle, $new.Count, $log)
+        & rclone @copyNewArgs --log-file $log
+        if ($LASTEXITCODE -ne 0) { $failed = $true }
+    }
+    if ($changed.Count -and -not (Test-UploadLimit $log)) {
+        Save-Lines $todoChg $changed.ToArray()
+        Write-LoopLog ('Cycle {0}: re-uploading {1} files that changed size.' -f $cycle, $changed.Count)
+        & rclone @copyChgArgs --log-file $log
+        if ($LASTEXITCODE -ne 0) { $failed = $true }
+    }
+    foreach ($file in $big) {
+        if ($failed -or (Test-UploadLimit $log)) { break }
+        Write-LoopLog ('Cycle {0}: uploading {1} pieces of {2}' -f $cycle, $file.Parts.Count, $file.Path)
+        $localPath = Join-Path $Source ($file.Path -replace '/', '\')
+        foreach ($part in $file.Parts) {
+            if (-not (Send-Part $localPath $part $log)) { $failed = $true; break }
+            Write-LoopLog ('  {0} done' -f $part.Path)
+        }
+    }
+
+    if (Test-UploadLimit $log) {
+        Write-LoopLog ('Cycle {0}: Google''s daily upload limit reached. Waiting {1} h.' -f $cycle, $LimitWaitHours)
+        $lastLeft = [long]::MaxValue   # waiting for the quota isn't "no progress"
+        Start-Sleep -Seconds ($LimitWaitHours * 3600)
+    }
+    elseif ($failed) {
+        $errs = @(Select-String -Path $log -Pattern 'ERROR' -SimpleMatch).Count
+        Write-LoopLog ('Cycle {0}: ended with {1} ERROR lines (dropouts or unreadable files); starting over when {2} answers.' -f $cycle, $errs, $Source)
+        Wait-Source
+        Start-Sleep -Seconds 60
+    }
+}
