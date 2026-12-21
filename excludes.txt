@@ -26,6 +26,10 @@ found.000/**
 # Windows opens the folder instead ("Incorrect function"), so the file can't be read from
 # Windows at all. The "Downloads" folder is still uploaded (rclone filters are case-sensitive).
 /Backup/NTB Linux old/downloads
+# A 222 KB screen recording whose name has real colons (the time "19:26:36"), which Linux
+# allows but Windows doesn't. Windows can list it but not open it ("cannot find the file"),
+# so it fails on every run. Other files in that folder are still uploaded.
+/Backup/NTB-Linux-newest/Videos/Screencasts/Screencast from 17.2.2024 19:26:36.webm
 
 # Hugging Face download caches, at any depth: D:\AI\hf_cache plus per-project caches such as
 # D:\AI\ep-grpo\hf_cache and D:\AI\shared\huggingface. They are named either hf_cache or
